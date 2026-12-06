@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Git Worktree マルチブランチ ステータスダッシュボード</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-900 min-h-screen text-gray-100">
+<div class="max-w-5xl mx-auto px-4 py-8">
+  <div class="flex items-center gap-3 mb-2">
+    <svg class="w-7 h-7 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"/>
+    </svg>
+    <h1 class="text-2xl font-bold text-white">Git Worktree ダッシュボード</h1>
+  </div>
+  <p class="text-sm text-gray-400 mb-6">
+    <code class="bg-gray-800 px-1 rounded text-orange-300">git worktree list --porcelain</code> の出力をペーストしてブランチ一覧を可視化します。
+  </p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6">
+    <!-- Worktree Input -->
+    <div class="bg-gray-800 rounded-xl border border-gray-700 p-4">
+      <div class="flex justify-between items-center mb-2">
+        <label for="worktree-input" class="text-sm font-medium text-gray-300">git worktree list --porcelain</label>
+        <button id="sample-btn" class="text-xs bg-gray-700 hover:bg-gray-600 text-gray-300 px-2 py-1 rounded transition-colors">サンプルを挿入</button>
+      </div>
+      <textarea id="worktree-input" rows="10"
+        class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-xs font-mono text-green-300 focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none"
+        placeholder="worktree /path/to/main&#10;HEAD abc1234&#10;branch refs/heads/main&#10;&#10;worktree /path/to/feature&#10;HEAD def5678&#10;branch refs/heads/feature/my-feature&#10;dirty"
+        aria-label="git worktree list --porcelain 出力"></textarea>
+      <button id="parse-btn" class="mt-2 w-full bg-orange-600 hover:bg-orange-700 text-white font-medium text-sm py-2 rounded-lg transition-colors" aria-label="ワークツリーを解析">
+        解析
+      </button>
+    </div>
+
+    <!-- Git Status Input -->
+    <div class="bg-gray-800 rounded-xl border border-gray-700 p-4">
+      <div class="flex justify-between items-center mb-2">
+        <label for="status-input" class="text-sm font-medium text-gray-300">git status --short（任意）</label>
+        <span class="text-xs text-gray-500">変更ファイル一覧表示用</span>
+      </div>
+      <textarea id="status-input" rows="10"
+        class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-xs font-mono text-yellow-300 focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none"
+        placeholder="M  src/main.ts&#10;?? newfile.txt&#10;D  old.ts&#10; M modified.py"
+        aria-label="git status --short 出力"></textarea>
+      <div class="mt-2 text-xs text-gray-500">解析後に自動的に最初のworktreeに紐付けます</div>
+    </div>
+  </div>
+
+  <!-- Dashboard -->
+  <div id="dashboard" class="hidden">
+    <div class="flex items-center justify-between mb-4">
+      <h2 class="text-base font-semibold text-white">Worktree 一覧</h2>
+      <div class="flex gap-2 text-xs" id="summary-badges"></div>
+    </div>
+    <div id="worktree-cards" class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6"></div>
+
+    <!-- Changed files -->
+    <div id="changed-files-block" class="hidden bg-gray-800 rounded-xl border border-gray-700 p-4">
+      <h2 class="text-sm font-semibold text-gray-300 mb-3">変更ファイル一覧</h2>
+      <div id="changed-files-list" class="space-y-1"></div>
+    </div>
+  </div>
+
+  <div id="empty-state" class="text-center py-12 text-gray-500 text-sm">
+    上のテキストエリアに git worktree list --porcelain の出力をペーストして「解析」ボタンを押してください。
+  </div>
+</div>
+
+<script>
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+const SAMPLE_WORKTREE = `worktree /home/user/projects/myapp
+HEAD a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2
+branch refs/heads/main
+
+worktree /home/user/projects/myapp-feature
+HEAD b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3
+branch refs/heads/feature/oauth-pkce
+dirty
+
+worktree /home/user/projects/myapp-hotfix
+HEAD c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4
+branch refs/heads/hotfix/xss-fix
+dirty
+
+worktree /home/user/projects/myapp-release
+HEAD d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5
+branch refs/heads/release/v2.0
+locked
+
+worktree /home/user/projects/myapp-stale
+HEAD e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6
+prunable gitdir file points to non-existent location`;
+
+const SAMPLE_STATUS = `M  src/auth/pkce.ts
+M  src/api/oauth.ts
+?? src/tests/pkce.test.ts
+?? docs/oauth-flow.md
+D  src/legacy/auth.js`;
+
+document.getElementById('sample-btn').addEventListener('click', () => {
+  document.getElementById('worktree-input').value = SAMPLE_WORKTREE;
+  document.getElementById('status-input').value = SAMPLE_STATUS;
+});
+
+function parseWorktrees(text) {
+  const worktrees = [];
+  const blocks = text.trim().split(/\n\n+/);
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    const lines = block.trim().split('\n');
+    const wt = { path: '', head: '', branch: '', bare: false, dirty: false, locked: false, prunable: false, prunableReason: '' };
+
+    for (const line of lines) {
+      if (line.startsWith('worktree ')) wt.path = line.slice(9).trim();
+      else if (line.startsWith('HEAD ')) wt.head = line.slice(5).trim();
+      else if (line.startsWith('branch ')) wt.branch = line.slice(7).trim().replace('refs/heads/', '');
+      else if (line === 'bare') wt.bare = true;
+      else if (line === 'dirty') wt.dirty = true;
+      else if (line.startsWith('locked')) wt.locked = true;
+      else if (line.startsWith('prunable')) { wt.prunable = true; wt.prunableReason = line.slice(9).trim(); }
+      else if (line === 'detached') wt.branch = '(detached HEAD)';
+    }
+
+    if (wt.path) worktrees.push(wt);
+  }
+  return worktrees;
+}
+
+function parseStatus(text) {
+  const files = [];
+  const lines = text.trim().split('\n');
+  const statusMap = {
+    'M ': { label: 'Modified (staged)', color: 'text-green-400', icon: 'M' },
+    ' M': { label: 'Modified (unstaged)', color: 'text-yellow-400', icon: 'M' },
+    'MM': { label: 'Modified (both)', color: 'text-orange-400', icon: 'M' },
+    'A ': { label: 'Added', color: 'text-blue-400', icon: 'A' },
+    'D ': { label: 'Deleted (staged)', color: 'text-red-400', icon: 'D' },
+    ' D': { label: 'Deleted (unstaged)', color: 'text-red-300', icon: 'D' },
+    '??': { label: 'Untracked', color: 'text-gray-400', icon: '?' },
+    'R ': { label: 'Renamed', color: 'text-purple-400', icon: 'R' },
+    'C ': { label: 'Copied', color: 'text-cyan-400', icon: 'C' },
+  };
+
+  for (const line of lines) {
+    if (line.length < 3) continue;
+    const code = line.slice(0, 2);
+    const path = line.slice(3);
+    const info = statusMap[code] || { label: code, color: 'text-gray-300', icon: code[0] };
+    if (path) files.push({ code, path, ...info });
+  }
+  return files;
+}
+
+function getBadgeClass(wt) {
+  if (wt.prunable) return { bg: 'bg-red-900 border-red-700', badge: 'bg-red-700 text-red-100', text: 'prunable' };
+  if (wt.locked) return { bg: 'bg-yellow-900 border-yellow-700', badge: 'bg-yellow-700 text-yellow-100', text: 'locked' };
+  if (wt.dirty) return { bg: 'bg-orange-900 border-orange-700', badge: 'bg-orange-700 text-orange-100', text: 'dirty' };
+  return { bg: 'bg-gray-800 border-gray-700', badge: 'bg-green-800 text-green-200', text: 'clean' };
+}
+
+function shortHead(head) {
+  return head.length > 8 ? head.slice(0, 8) : head;
+}
+
+function parse() {
+  const worktreeText = document.getElementById('worktree-input').value.trim();
+  const statusText = document.getElementById('status-input').value.trim();
+
+  if (!worktreeText) {
+    alert('worktree list の出力を入力してください');
+    return;
+  }
+
+  const worktrees = parseWorktrees(worktreeText);
+  if (worktrees.length === 0) {
+    alert('解析できませんでした。git worktree list --porcelain の出力を確認してください。');
+    return;
+  }
+
+  const statusFiles = statusText ? parseStatus(statusText) : [];
+
+  document.getElementById('empty-state').classList.add('hidden');
+  document.getElementById('dashboard').classList.remove('hidden');
+
+  // Summary badges
+  const dirty = worktrees.filter(w => w.dirty).length;
+  const locked = worktrees.filter(w => w.locked).length;
+  const prunable = worktrees.filter(w => w.prunable).length;
+  const clean = worktrees.filter(w => !w.dirty && !w.locked && !w.prunable).length;
+
+  let summaryHtml = '';
+  if (clean > 0) summaryHtml += `<span class="bg-green-800 text-green-200 px-2 py-0.5 rounded-full">${clean} clean</span>`;
+  if (dirty > 0) summaryHtml += `<span class="bg-orange-800 text-orange-200 px-2 py-0.5 rounded-full">${dirty} dirty</span>`;
+  if (locked > 0) summaryHtml += `<span class="bg-yellow-800 text-yellow-200 px-2 py-0.5 rounded-full">${locked} locked</span>`;
+  if (prunable > 0) summaryHtml += `<span class="bg-red-800 text-red-200 px-2 py-0.5 rounded-full">${prunable} prunable</span>`;
+  document.getElementById('summary-badges').innerHTML = summaryHtml;
+
+  // Cards
+  let cardsHtml = '';
+  for (let i = 0; i < worktrees.length; i++) {
+    const wt = worktrees[i];
+    const style = getBadgeClass(wt);
+    const isMain = i === 0;
+
+    // Status badges
+    let badges = '';
+    if (wt.prunable) badges += `<span class="inline-flex items-center gap-1 bg-red-700 text-red-100 text-xs px-2 py-0.5 rounded-full">prunable</span>`;
+    if (wt.locked) badges += `<span class="inline-flex items-center gap-1 bg-yellow-700 text-yellow-100 text-xs px-2 py-0.5 rounded-full">🔒 locked</span>`;
+    if (wt.dirty) badges += `<span class="inline-flex items-center gap-1 bg-orange-700 text-orange-100 text-xs px-2 py-0.5 rounded-full">dirty</span>`;
+    if (!wt.dirty && !wt.locked && !wt.prunable) badges += `<span class="inline-flex items-center gap-1 bg-green-800 text-green-200 text-xs px-2 py-0.5 rounded-full">✓ clean</span>`;
+    if (wt.bare) badges += `<span class="inline-flex items-center gap-1 bg-blue-800 text-blue-200 text-xs px-2 py-0.5 rounded-full">bare</span>`;
+    if (isMain) badges += `<span class="inline-flex items-center gap-1 bg-blue-900 text-blue-200 text-xs px-2 py-0.5 rounded-full">main</span>`;
+
+    // Path: show last 2 parts
+    const pathParts = wt.path.replace(/\\/g, '/').split('/');
+    const shortPath = pathParts.slice(-2).join('/');
+
+    cardsHtml += `<div class="rounded-xl border p-4 ${style.bg}">
+      <div class="flex items-start justify-between gap-2 mb-2">
+        <div class="flex-1 min-w-0">
+          <div class="text-sm font-mono font-bold text-orange-300 truncate" title="${escapeHtml(wt.path)}">${escapeHtml(shortPath)}</div>
+          <div class="text-xs text-gray-400 font-mono truncate mt-0.5" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</div>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1.5 mb-3">${badges}</div>
+      <div class="space-y-1 text-xs">
+        <div class="flex gap-2">
+          <span class="text-gray-500 w-16 shrink-0">Branch</span>
+          <span class="font-mono text-cyan-300 truncate">${escapeHtml(wt.branch || '(unknown)')}</span>
+        </div>
+        <div class="flex gap-2">
+          <span class="text-gray-500 w-16 shrink-0">HEAD</span>
+          <span class="font-mono text-purple-300">${escapeHtml(shortHead(wt.head))}</span>
+        </div>
+        ${wt.prunableReason ? `<div class="flex gap-2"><span class="text-gray-500 w-16 shrink-0">Reason</span><span class="text-red-300 text-xs">${escapeHtml(wt.prunableReason)}</span></div>` : ''}
+      </div>
+    </div>`;
+  }
+  document.getElementById('worktree-cards').innerHTML = cardsHtml;
+
+  // Changed files
+  if (statusFiles.length > 0) {
+    document.getElementById('changed-files-block').classList.remove('hidden');
+    let filesHtml = '';
+    for (const f of statusFiles) {
+      filesHtml += `<div class="flex items-center gap-2 text-xs font-mono py-1 border-b border-gray-700">
+        <span class="w-4 font-bold ${escapeHtml(f.color)}">${escapeHtml(f.icon)}</span>
+        <span class="text-gray-400 w-32 shrink-0">${escapeHtml(f.label)}</span>
+        <span class="text-gray-200">${escapeHtml(f.path)}</span>
+      </div>`;
+    }
+    document.getElementById('changed-files-list').innerHTML = filesHtml;
+  } else {
+    document.getElementById('changed-files-block').classList.add('hidden');
+  }
+}
+
+document.getElementById('parse-btn').addEventListener('click', parse);
+</script>
+</body>
+</html>
